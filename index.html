@@ -475,6 +475,7 @@ function buildWorld(scene, q, renderer) {
   const v3 = new THREE.Vector3();
   const sc = new THREE.Vector3();
   const bladeColor = new THREE.Color();
+  const grassPts = [];
   let gi = 0;
   while (gi < q.grass) {
     const a = rnd() * Math.PI * 2;
@@ -491,6 +492,7 @@ function buildWorld(scene, q, renderer) {
     grass.setMatrixAt(gi, m4);
     bladeColor.setHSL(0.24 + rnd() * 0.06, 0.5 + rnd() * 0.25, 0.32 + rnd() * 0.22);
     grass.setColorAt(gi, bladeColor);
+    grassPts.push({ x, y, z, cut: false });
     gi++;
   }
   grass.instanceMatrix.needsUpdate = true;
@@ -838,7 +840,129 @@ function buildWorld(scene, q, renderer) {
     for (const u of updaters) u(dt, t);
   }
 
-  return { group, gems, slots, pedestalTop, update, sun, heightAt };
+  const targets = [];
+  const postGeo = new THREE.CylinderGeometry(0.24, 0.3, 2.4, 7);
+  const crateGeo = new THREE.BoxGeometry(1.2, 1.2, 1.2);
+  const propMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xd0a978, roughness: 0.86, metalness: 0 });
+  const propSpots = [[3.4, -4.2], [-3.8, -5.6], [5.8, -10.4], [-6.4, -8.6], [2.4, -13.6], [-2.6, 2.8], [6.8, 1.6], [-7.6, -1.8], [9.2, -5.4], [-9.6, 5.4], [1.2, 9.6], [-4.6, 8.2]];
+  for (let i = 0; i < propSpots.length; i++) {
+    const x = propSpots[i][0], z = propSpots[i][1];
+    const post = i % 2 === 1;
+    const m = new THREE.Mesh(post ? postGeo : crateGeo, propMat);
+    m.position.set(x, heightAt(x, z) + (post ? 1.2 : 0.62), z);
+    m.rotation.y = i * 0.7;
+    if (q.shadow > 0) { m.castShadow = true; m.receiveShadow = true; }
+    group.add(m);
+    targets.push({ mesh: m, alive: true, radius: post ? 0.7 : 0.95, pos: m.position.clone() });
+  }
+
+  const debrisCount = 54;
+  const debrisGeo = new THREE.TetrahedronGeometry(0.16, 0);
+  const debrisMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xc09055, roughness: 0.9, metalness: 0, flatShading: true });
+  const debris = new THREE.InstancedMesh(debrisGeo, debrisMat, debrisCount);
+  debris.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  debris.frustumCulled = false;
+  group.add(debris);
+  const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  const parts = [];
+  for (let i = 0; i < debrisCount; i++) {
+    debris.setMatrixAt(i, zeroMatrix);
+    parts.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), spin: new THREE.Vector3(), life: 0 });
+  }
+  debris.instanceMatrix.needsUpdate = true;
+  let debrisCursor = 0;
+  const debrisMatrix = new THREE.Matrix4();
+  const debrisQuat = new THREE.Quaternion();
+  const debrisScale = new THREE.Vector3(1, 1, 1);
+
+  function spawnDebris(pos, n, tint) {
+    if (tint) debrisMat.color.setHex(tint);
+    for (let i = 0; i < n; i++) {
+      const d = parts[debrisCursor];
+      debrisCursor = (debrisCursor + 1) % debrisCount;
+      d.p.copy(pos);
+      d.p.x += (Math.random() - 0.5) * 0.6;
+      d.p.y += (Math.random() - 0.5) * 0.6;
+      d.p.z += (Math.random() - 0.5) * 0.6;
+      d.v.set((Math.random() - 0.5) * 5, 2.5 + Math.random() * 4, (Math.random() - 0.5) * 5);
+      d.r.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      d.spin.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12);
+      d.life = 1.5;
+    }
+  }
+
+  updaters.push((dt) => {
+    let active = false;
+    for (let i = 0; i < debrisCount; i++) {
+      const d = parts[i];
+      if (d.life <= 0) continue;
+      active = true;
+      d.life -= dt;
+      d.v.y -= 12 * dt;
+      d.p.addScaledVector(d.v, dt);
+      const gy = heightAt(d.p.x, d.p.z) + 0.08;
+      if (d.p.y < gy) { d.p.y = gy; d.v.multiplyScalar(0.32); d.v.y = Math.abs(d.v.y) * 0.25; }
+      d.r.x += d.spin.x * dt;
+      d.r.y += d.spin.y * dt;
+      d.r.z += d.spin.z * dt;
+      const k = Math.min(1, d.life * 1.6);
+      debrisScale.setScalar(k);
+      debrisQuat.setFromEuler(d.r);
+      debrisMatrix.compose(d.p, debrisQuat, debrisScale);
+      debris.setMatrixAt(i, debrisMatrix);
+      if (d.life <= 0) { debris.setMatrixAt(i, zeroMatrix); d.life = 0; }
+    }
+    if (active) debris.instanceMatrix.needsUpdate = true;
+  });
+
+  const trailLen = 26;
+  const trailGeo = new THREE.BufferGeometry();
+  const trailPos = new Float32Array(trailLen * 3);
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+  trailGeo.setDrawRange(0, 0);
+  const trailMat = new THREE.LineBasicMaterial({ color: 0xe6feff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+  const trail = new THREE.Line(trailGeo, trailMat);
+  trail.frustumCulled = false;
+  group.add(trail);
+  let trailFade = 0;
+
+  function showTrail(points) {
+    const n = Math.min(points.length, trailLen);
+    for (let i = 0; i < n; i++) {
+      trailPos[i * 3] = points[i].x;
+      trailPos[i * 3 + 1] = points[i].y;
+      trailPos[i * 3 + 2] = points[i].z;
+    }
+    trailGeo.setDrawRange(0, n);
+    trailGeo.attributes.position.needsUpdate = true;
+    trailFade = 1;
+  }
+
+  updaters.push((dt) => {
+    if (trailFade > 0) {
+      trailFade = Math.max(0, trailFade - dt * 3.6);
+      trailMat.opacity = trailFade * 0.95;
+    }
+  });
+
+  function cutGrassAt(pos, radius) {
+    let cut = 0;
+    const r2 = radius * radius;
+    for (let i = 0; i < grassPts.length; i++) {
+      const g = grassPts[i];
+      if (g.cut) continue;
+      const dx = g.x - pos.x, dz = g.z - pos.z;
+      if (dx * dx + dz * dz < r2) {
+        g.cut = true;
+        grass.setMatrixAt(i, zeroMatrix);
+        cut++;
+      }
+    }
+    if (cut > 0) grass.instanceMatrix.needsUpdate = true;
+    return cut;
+  }
+
+  return { group, gems, slots, pedestalTop, update, sun, heightAt, targets, spawnDebris, showTrail, cutGrassAt };
 }
 
 
@@ -943,6 +1067,17 @@ class HandModel {
     this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 }));
     this.group.add(this.glow);
 
+    this.blade = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1, false), new THREE.MeshBasicMaterial({ color: 0xbdf6ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.blade.visible = false;
+    this.blade.frustumCulled = false;
+    this.group.add(this.blade);
+    this.bladeTip = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.9, color: 0x9ef6ff }));
+    this.bladeTip.visible = false;
+    this.group.add(this.bladeTip);
+    this.sword = false;
+    this.tipX = 0.5;
+    this.tipY = 0.5;
+
     this.points = Array.from({ length: 21 }, () => new THREE.Vector3());
     this.palmCenter = new THREE.Vector3();
     this.palmNormal = new THREE.Vector3(0, 0, 1);
@@ -1037,16 +1172,41 @@ class HandModel {
       tip.scale.setScalar(span * 0.028);
     }
 
+    this.tipX = landmarks[8].x;
+    this.tipY = landmarks[8].y;
+
+    const extIndex = p[5].distanceTo(p[8]) / span;
+    const extMiddle = p[9].distanceTo(p[12]) / span;
+    const extRing = p[13].distanceTo(p[16]) / span;
+    this.sword = extIndex > 0.5 && extMiddle < 0.44 && extRing < 0.44;
+
+    if (this.sword) {
+      this.tmpD.copy(p[8]).sub(p[5]).normalize();
+      const bladeLen = span * 1.15;
+      this.blade.visible = true;
+      this.blade.position.copy(p[8]).addScaledVector(this.tmpD, bladeLen * 0.5);
+      this.quat.setFromUnitVectors(this.up, this.tmpD);
+      this.blade.quaternion.copy(this.quat);
+      this.blade.scale.set(span * 0.03, bladeLen, span * 0.03);
+      this.bladeTip.visible = true;
+      this.bladeTip.position.copy(p[8]).addScaledVector(this.tmpD, bladeLen);
+      this.bladeTip.scale.setScalar(span * 0.5);
+    } else {
+      this.blade.visible = false;
+      this.bladeTip.visible = false;
+    }
+
     const pinchDist = p[4].distanceTo(p[8]);
     this.pinch = pinchDist / span;
-    const threshold = this.pinching ? 0.74 : 0.55;
-    this.pinching = this.pinch < threshold;
+    const threshold = this.pinching ? 0.72 : 0.52;
+    this.pinching = !this.sword && this.pinch < threshold;
 
     this.tmpD.copy(p[4]).add(p[8]).multiplyScalar(0.5);
     this.glow.position.copy(this.tmpD);
     const gs = span * (this.pinching ? 1.6 : 0.75);
     this.glow.scale.set(gs, gs, 1);
     this.glow.material.opacity = this.pinching ? 0.95 : 0.32;
+    this.glow.visible = !this.sword;
   }
 }
 
@@ -1116,6 +1276,14 @@ let lastDetect = 0;
 let lastVideoTime = -1;
 let detectInterval = isMobile ? 66 : 33;
 let pinchingPrev = false;
+let pinchRawPrev = false;
+let pinchFrames = 0;
+let swordPrev = null;
+let lastSlash = 0;
+const smoothPalm = { x: 0.5, y: 0.5, init: false };
+let yawTarget = 0;
+let pitchTarget = 0;
+const fpsWin = { t: 0, n: 0 };
 let grabCooldown = 0;
 let lostTimer = 0;
 let heldGem = null;
@@ -1123,8 +1291,6 @@ let placedCount = 0;
 let startTime = 0;
 let elapsed = 0;
 let fpsSmooth = 60;
-let slowFrames = 0;
-let downgraded = false;
 let rafId = 0;
 let clock = new THREE.Clock();
 let audioCtx = null;
@@ -1306,7 +1472,8 @@ function resetGame() {
 
 function enterGame(nextMode) {
   mode = nextMode;
-  yaw = 0; pitch = 0; yawVel = 0; pitchVel = 0;
+  yaw = 0; pitch = 0; yawVel = 0; pitchVel = 0; yawTarget = 0; pitchTarget = 0;
+  smoothPalm.init = false; swordPrev = null; lostTimer = 0; pinchingPrev = false; pinchRawPrev = false; pinchFrames = 0;
   state.mode = nextMode;
   state.started = true;
   startEl.classList.add('hidden');
@@ -1414,7 +1581,9 @@ canvas.addEventListener('pointermove', (e) => {
   if (Math.abs(dx) + Math.abs(dy) > 2) {
     dragMoved = true;
     yaw -= dx * 0.0035;
+    yawTarget = yaw;
     pitch = THREE.MathUtils.clamp(pitch - dy * 0.0028, -0.7, 0.7);
+    pitchTarget = pitch;
     lastX = e.clientX;
     lastY = e.clientY;
   }
@@ -1438,6 +1607,44 @@ canvas.addEventListener('click', (e) => {
   }
 });
 
+function performSlash(x0, y0, x1, y1) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len2 = dx * dx + dy * dy || 1e-6;
+  let cuts = 0;
+  for (const tgt of world.targets) {
+    if (!tgt.alive) continue;
+    tmpV.copy(tgt.pos).sub(camera.position);
+    if (tmpV.length() > 46) continue;
+    tmpV2.copy(tgt.pos).project(camera);
+    if (tmpV2.z > 1) continue;
+    const px = tmpV2.x * 0.5 + 0.5;
+    const py = -tmpV2.y * 0.5 + 0.5;
+    let k = ((px - x0) * dx + (py - y0) * dy) / len2;
+    k = Math.max(0, Math.min(1, k));
+    const off = Math.hypot(px - (x0 + dx * k), py - (y0 + dy * k));
+    if (off < 0.085) {
+      tgt.alive = false;
+      tgt.mesh.visible = false;
+      world.spawnDebris(tgt.pos, 9, 0xc09055);
+      cuts++;
+    }
+  }
+  const pts = [];
+  for (let i = 0; i <= 8; i++) {
+    const px = x0 + (dx * i) / 8;
+    const py = y0 + (dy * i) / 8;
+    ndc.set(px * 2 - 1, -(py * 2 - 1));
+    raycaster.setFromCamera(ndc, camera);
+    pts.push(raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, 7));
+    if (i % 2 === 0) world.cutGrassAt(pts[pts.length - 1], 1.9);
+  }
+  world.showTrail(pts);
+  state.cuts = (state.cuts || 0) + cuts;
+  beep(220, 0.1, 'sawtooth', 0.05);
+  beep(1200, 0.05, 'sine', 0.03);
+}
+
 function updateHand(dt) {
   const now = performance.now();
   if (mode === 'camera' && landmarker && video.readyState >= 2 && now - lastDetect > detectInterval && video.currentTime !== lastVideoTime) {
@@ -1458,16 +1665,15 @@ function updateHand(dt) {
   }
 
   if (!handLms) {
-    hand.setVisible(false);
+    lostTimer += dt;
     state.hands = 0;
     state.pinch = false;
     pinchingPrev = false;
-    lostTimer += dt;
-    if (heldGem && lostTimer > 0.7) {
-      lostTimer = 0;
-      release();
-    }
-    setStatus('Camera on · no hand yet', false);
+    pinchRawPrev = false;
+    swordPrev = null;
+    if (lostTimer > 0.85 && heldGem) release();
+    if (lostTimer > 0.34) hand.setVisible(false);
+    setStatus(lostTimer > 0.34 ? 'Camera on · no hand yet' : 'Camera on · tracking', false);
     setHint('Show your hand to the camera');
     return;
   }
@@ -1477,40 +1683,82 @@ function updateHand(dt) {
   hand.setVisible(true);
   hand.update(handLms, halfW, halfH);
   state.pinch = hand.pinching;
+  state.sword = hand.sword;
 
   const palm = handLms[9];
-  const screenX = 1 - palm.x;
-  const dead = 0.06;
-  let dx = THREE.MathUtils.clamp(screenX - 0.5, -0.5, 0.5);
-  let dy = THREE.MathUtils.clamp(0.5 - palm.y, -0.5, 0.5);
+  const tx = 1 - palm.x;
+  const ty = palm.y;
+  if (!smoothPalm.init) {
+    smoothPalm.x = tx;
+    smoothPalm.y = ty;
+    smoothPalm.init = true;
+  }
+  const jump = Math.hypot(tx - smoothPalm.x, ty - smoothPalm.y);
+  const alpha = jump > 0.05 ? 0.55 : 0.2;
+  smoothPalm.x += (tx - smoothPalm.x) * alpha;
+  smoothPalm.y += (ty - smoothPalm.y) * alpha;
+
+  const dead = 0.075;
+  let dx = THREE.MathUtils.clamp(smoothPalm.x - 0.5, -0.5, 0.5);
+  let dy = THREE.MathUtils.clamp(0.5 - smoothPalm.y, -0.5, 0.5);
   dx = Math.sign(dx) * Math.max(0, Math.abs(dx) - dead);
   dy = Math.sign(dy) * Math.max(0, Math.abs(dy) - dead);
-  yawVel += (-dx * 3.1 - yawVel) * Math.min(1, dt * 9);
-  pitchVel += (dy * 1.9 - pitchVel) * Math.min(1, dt * 9);
-  yaw += yawVel * dt;
-  pitch = THREE.MathUtils.clamp(pitch + pitchVel * dt, -0.65, 0.65);
+  yawVel += (-dx * 2.7 - yawVel) * Math.min(1, dt * 6);
+  pitchVel += (dy * 1.6 - pitchVel) * Math.min(1, dt * 6);
+  yawTarget += yawVel * dt;
+  pitchTarget = THREE.MathUtils.clamp(pitchTarget + pitchVel * dt, -0.65, 0.65);
+  yaw += (yawTarget - yaw) * Math.min(1, dt * 12);
+  pitch += (pitchTarget - pitch) * Math.min(1, dt * 12);
 
   ndc.set(1 - 2 * palm.x, 1 - 2 * palm.y);
   raycaster.setFromCamera(ndc, camera);
 
-  if (hand.pinching && !pinchingPrev && now > grabCooldown) {
+  if (hand.sword) {
+    const sx = 1 - hand.tipX;
+    const sy = hand.tipY;
+    if (!swordPrev) {
+      swordPrev = { x: sx, y: sy, t: now };
+    } else {
+      const dts = (now - swordPrev.t) / 1000;
+      if (dts > 0.012) {
+        const vx = (sx - swordPrev.x) / dts;
+        const vy = (sy - swordPrev.y) / dts;
+        if (Math.abs(vx) > 1.5 && Math.abs(vx) > Math.abs(vy) * 0.85 && now - lastSlash > 200) {
+          lastSlash = now;
+          performSlash(swordPrev.x, swordPrev.y, sx, sy);
+        }
+        swordPrev = { x: sx, y: sy, t: now };
+      }
+    }
+  } else {
+    swordPrev = null;
+  }
+
+  const rawPinch = hand.pinching;
+  if (rawPinch === pinchRawPrev) pinchFrames++;
+  else { pinchFrames = 0; pinchRawPrev = rawPinch; }
+  const pinchStable = rawPinch && pinchFrames >= 1;
+
+  if (pinchStable && !pinchingPrev && now > grabCooldown && !hand.sword) {
     if (!heldGem) {
       const gem = pickGem(raycaster);
       if (gem) grab(gem);
     }
-  } else if (!hand.pinching && pinchingPrev && heldGem) {
+  } else if (!rawPinch && pinchingPrev && heldGem) {
     release();
     grabCooldown = now + 320;
   }
-  pinchingPrev = hand.pinching;
+  pinchingPrev = pinchStable;
 
   if (heldGem) {
     holdPoint.copy(camera.position).addScaledVector(raycaster.ray.direction, 3.1);
     heldGem.group.position.lerp(holdPoint, Math.min(1, dt * 14));
     heldGem.core.rotation.y += dt * 2.4;
     setHint(aimingAtPedestal() ? 'Open your hand now to place the crystal' : 'Turn to the glowing pedestal, then open your hand');
+  } else if (hand.sword) {
+    setHint('Swipe your finger sideways to slash what is in front of you');
   } else {
-    setHint('Pinch thumb and index on a crystal to grab it');
+    setHint('Pinch to grab a crystal · extend your index and swipe to slash');
   }
   setStatus('Camera on · hand tracking', true);
 }
@@ -1536,16 +1784,28 @@ function animate() {
   if (dt > 0) {
     fpsSmooth += (1 / dt - fpsSmooth) * 0.06;
     state.fps = Math.round(fpsSmooth);
-  }
-  if (mode !== 'idle' && !downgraded && fpsSmooth < 24) {
-    slowFrames++;
-    if (slowFrames > 180) {
-      downgraded = true;
-      renderer.setPixelRatio(1);
-      resize();
+    fpsWin.n++;
+    fpsWin.t += dt;
+    if (fpsWin.t > 1.2) {
+      const avg = fpsWin.n / fpsWin.t;
+      fpsWin.t = 0;
+      fpsWin.n = 0;
+      if (mode !== 'idle') {
+        if (avg < 26 && renderer.getPixelRatio() > 1) {
+          renderer.setPixelRatio(1);
+          resize();
+        } else if (avg < 21 && renderer.shadowMap.enabled) {
+          renderer.shadowMap.enabled = false;
+          scene.traverse((o) => {
+            if (!o.material) return;
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) m.needsUpdate = true;
+          });
+        } else if (avg < 18 && detectInterval < 110) {
+          detectInterval = Math.min(110, detectInterval + 18);
+        }
+      }
     }
-  } else if (fpsSmooth >= 26) {
-    slowFrames = Math.max(0, slowFrames - 2);
   }
 
   if (debug) {
@@ -1563,7 +1823,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-if (debug) window.__hwDebug = { scene, camera, world, raycaster, state };
+if (debug) window.__hwDebug = { scene, camera, world, raycaster, state, slash: performSlash, hand };
 
 animate();
 initTracking();
