@@ -841,19 +841,19 @@ function buildWorld(scene, q, renderer) {
   }
 
   const targets = [];
-  const postGeo = new THREE.CylinderGeometry(0.24, 0.3, 2.4, 7);
-  const crateGeo = new THREE.BoxGeometry(1.2, 1.2, 1.2);
-  const propMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xd0a978, roughness: 0.86, metalness: 0 });
-  const propSpots = [[3.4, -4.2], [-3.8, -5.6], [5.8, -10.4], [-6.4, -8.6], [2.4, -13.6], [-2.6, 2.8], [6.8, 1.6], [-7.6, -1.8], [9.2, -5.4], [-9.6, 5.4], [1.2, 9.6], [-4.6, 8.2]];
+  const postGeo = new THREE.CylinderGeometry(0.16, 0.2, 1.5, 7);
+  const crateGeo = new THREE.BoxGeometry(0.78, 0.78, 0.78);
+  const propMat = new THREE.MeshStandardMaterial({ color: 0xc79a63, roughness: 0.82, metalness: 0, flatShading: true });
+  const propSpots = [[4.6, -7.2], [-5.2, -8.4], [7.4, -12.6], [-8.2, -11.2], [3.2, -16.2], [-3.4, 4.2], [8.4, 3.6], [-9.2, 1.2]];
   for (let i = 0; i < propSpots.length; i++) {
     const x = propSpots[i][0], z = propSpots[i][1];
     const post = i % 2 === 1;
     const m = new THREE.Mesh(post ? postGeo : crateGeo, propMat);
-    m.position.set(x, heightAt(x, z) + (post ? 1.2 : 0.62), z);
+    m.position.set(x, heightAt(x, z) + (post ? 0.78 : 0.42), z);
     m.rotation.y = i * 0.7;
     if (q.shadow > 0) { m.castShadow = true; m.receiveShadow = true; }
     group.add(m);
-    targets.push({ mesh: m, alive: true, radius: post ? 0.7 : 0.95, pos: m.position.clone() });
+    targets.push({ mesh: m, alive: true, radius: post ? 0.55 : 0.7, pos: m.position.clone() });
   }
 
   const debrisCount = 54;
